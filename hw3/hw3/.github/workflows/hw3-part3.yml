@@ -1,0 +1,35 @@
+name: HW3 Part 3
+
+on:
+  push:
+    paths:
+      - "hw3/hw3/**"
+      - ".github/workflows/hw3-part3.yml"
+  pull_request:
+    paths:
+      - "hw3/hw3/**"
+      - ".github/workflows/hw3-part3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hw3/hw3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run Docker Compose tests
+        run: make test
+      - name: Print service logs on failure
+        if: failure()
+        run: make logs
+      - name: Stop services
+        if: always()
+        run: make down

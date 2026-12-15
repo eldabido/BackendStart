@@ -1,0 +1,68 @@
+openapi: 3.0.3
+info:
+  title: Task Service
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:8000
+
+paths:
+  /task: 
+    post:
+      summary: Create a new task
+      responses:
+        '201':
+          description: Task created successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id:
+                    type: string
+                    description: The ID of the created task
+  /result/{task_id}:
+    get:
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      summary: Get the result of a task
+      responses:
+        '200':
+          description: Task result retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result:
+                    type: string
+                    description: The result of the task
+        '404':
+          description: Task not found
+        '409':
+          description: Task is still in progress
+  /status/{task_id}:
+    get:
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+      summary: Get the status of a task
+      responses:
+        '200':
+          description: Task status retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    description: The status of the task (e.g., "in_progress", "done")
+        '404':
+          description: Task not found
