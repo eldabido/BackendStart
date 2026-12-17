@@ -1,0 +1,101 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app-password
+      POSTGRES_DB: tasks
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", "tasks"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+  
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app-password
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GO_VERSION: "${GO_VERSION:-1.26}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: "postgres://app:app-password@postgres:5432/tasks?sslmode=disable"
+      AMQP_URL: amqp://app:app-password@rabbitmq:5672/
+      COMPLETE_TOKEN: "${COMPLETE_TOKEN:?Start the project with make up or make test}"
+      REDIS_ADDR: redis:6379
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  processor:
+    build:
+      context: .
+      dockerfile: processor/Dockerfile
+      args:
+        GO_VERSION: "${GO_VERSION:-1.26}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      AMQP_URL: amqp://app:app-password@rabbitmq:5672/
+      COMPLETE_URL: http://api:8000/complete
+      COMPLETE_TOKEN: "${COMPLETE_TOKEN:?Start the project with make up or make test}"
+
+  prometheus:
+    image: prom/prometheus:v3
+    volumes:
+      - ./metrics/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:latest-slim
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./metrics/grafana/grafana.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - grafana-data:/var/lib/grafana
+
+  tests:
+    image: python:3.12-slim
+    profiles: [test]
+    working_dir: /tests
+    environment:
+      BASE_URL: http://api:8000
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./tests.py:/tests/tests.py:ro
+    command:
+      ["sh", "-ec", "python -m pip install --no-cache-dir pytest requests && python -m pytest -v -p no:cacheprovider tests.py"]
+
+volumes:
+  postgres-data:
+  grafana-data:
