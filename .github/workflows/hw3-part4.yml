@@ -1,0 +1,57 @@
+name: HW3 Part 4
+
+on:
+  push:
+    paths:
+      - "hw3/hw4/**"
+      - ".github/workflows/hw3-part4.yml"
+  pull_request:
+    paths:
+      - "hw3/hw4/**"
+      - ".github/workflows/hw3-part4.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hw3/hw4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run Docker Compose tests
+        run: make test
+      - name: Check monitoring
+        shell: bash
+        run: |
+          check_query() {
+            curl -fsS -G --max-time 3 http://127.0.0.1:9090/api/v1/query \
+              --data-urlencode "query=$1" |
+              jq -e '.status == "success" and (.data.result | length > 0)' >/dev/null
+          }
+
+          for attempt in {1..15}; do
+            if check_query 'count(up{job=~"api|processor"} == 1) == 2' \
+              && check_query 'image_processing_duration_seconds_count{job="processor"} > 0' \
+              && check_query 'image_filters_applied_total{job="processor",filter="Negative"} > 0' \
+              && curl -fsS --max-time 3 http://127.0.0.1:3000/api/health \
+                | jq -e '.database == "ok"' >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Monitoring checks failed"
+          exit 1
+      - name: Print service logs on failure
+        if: failure()
+        run: make logs
+      - name: Stop services
+        if: always()
+        run: make down
