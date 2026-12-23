@@ -30,6 +30,27 @@ func run() error {
 		return errors.New("AMQP_URL, COMPLETE_URL and COMPLETE_TOKEN are required")
 	}
 
+	// Ограничиваем время HTTP-запроса
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Отдельный сервер для метрик.
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("GET /metrics", promhttp.Handler())
+	// Сервер для метрик.
+	go func() {
+		if err := http.ListenAndServe(":2112", metricsMux); err != nil {
+			log.Fatalf("metrics server: %v", err)
+		}
+	}()
+	for {
+		if err := consume(amqpURL, client, completeURL, completeToken); err != nil {
+			log.Printf("RabbitMQ consumer stopped: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func consume(amqpURL string, client *http.Client, completeURL, completeToken string) error {
 	conn, err := amqp.Dial(amqpURL)
 	if err != nil {
 		return fmt.Errorf("connect to RabbitMQ: %w", err)
@@ -57,18 +78,6 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("subscribe to task queue: %w", err)
 	}
-	// Ограничиваем время HTTP-запроса
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	// Отдельный сервер для метрик.
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("GET /metrics", promhttp.Handler())
-	// Сервер для метрик.
-	go func() {
-		if err := http.ListenAndServe(":2112", metricsMux); err != nil {
-			log.Fatalf("metrics server: %v", err)
-		}
-	}()
 
 	for delivery := range deliveries {
 		if err := handleDelivery(delivery, client, completeURL, completeToken); err != nil {
@@ -100,16 +109,14 @@ func handleDelivery(
 	startedAt := time.Now()
 	result, err := processImage(message.Input)
 	imageProcessingDuration.Observe(time.Since(startedAt).Seconds())
+	complete := taskmessage.CompleteRequest{TaskID: message.TaskID}
 	if err != nil {
 		log.Printf("process task %s: %v", message.TaskID, err)
-		return delivery.Nack(false, false)
-	}
-	// Счетчик успешных фильтров.
-	imageFiltersApplied.WithLabelValues(message.Input.Filter.Name).Inc()
-
-	complete := taskmessage.CompleteRequest{
-		TaskID: message.TaskID,
-		Result: result,
+		complete.Error = err.Error()
+	} else {
+		complete.Result = result
+		// Счетчик успешных фильтров.
+		imageFiltersApplied.WithLabelValues(message.Input.Filter.Name).Inc()
 	}
 	status, err := completeResult(client, completeURL, completeToken, complete)
 	if err != nil || (status >= 500 && status < 600) {

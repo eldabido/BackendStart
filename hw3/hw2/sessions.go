@@ -6,7 +6,10 @@ import (
 	"strings"
 	"sync"
 	"net/http"
+	"context"
 )
+
+type userIDContextKey struct{}
 
 type Session struct {
 	SessionID string
@@ -54,12 +57,13 @@ func requireAuth(sessions *SessionStore, next http.HandlerFunc) http.HandlerFunc
 			return
 		}
 
-		_, ok := sessions.Get(auth[1])
+		session, ok := sessions.Get(auth[1])
 		if !ok {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next(w, r)
+		ctx := context.WithValue(r.Context(), userIDContextKey{}, session.UserID)
+		next(w, r.WithContext(ctx))
 	}
 }

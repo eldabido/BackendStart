@@ -2,47 +2,76 @@ package httpapi
 
 import (
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"io"
 
-	"task-service1/internal/postgres"
-	"task-service1/internal/rabbitmq"
+	"task-service1/internal/domain"
 	"task-service1/internal/service"
 	"task-service1/internal/taskmessage"
 )
 
-// Создание задачи.
-func createTaskHandler(w http.ResponseWriter, r *http.Request, store *postgres.TaskStore, publisher *rabbitmq.TaskPublisher) {
+const maxTaskBodyBytes = 8 << 20 // 8 МиБ на весь JSON-запрос.
+
+// ID возвращается после записи задачи и сообщения в PostgreSQL. Отправка в RabbitMQ происходит в фоне.
+func createTaskHandler(w http.ResponseWriter, r *http.Request, tasks *service.TaskService) {
+	// Ограничиваем размер всего тела запроса.
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxTaskBodyBytes))
+	if err != nil {
+		var sizeErr *http.MaxBytesError
+		if errors.As(err, &sizeErr) {
+			http.Error(w, "request body exceeds 8 MiB", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "invalid task input", http.StatusBadRequest)
+		return
+	}
+
 	var input taskmessage.TaskInput
-	err := json.NewDecoder(r.Body).Decode(&input)
+	err = json.Unmarshal(body, &input)
+
 	if err != nil || input.Image == "" || input.Filter.Name == "" {
 		http.Error(w, "invalid task input", http.StatusBadRequest)
 		return
 	}
-	id, err := service.CreateTask(r.Context(), input, store, publisher)
-	if errors.Is(err, service.ErrPublishTask) {
-		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if _, err := taskmessage.DecodeTaskImage(input); err != nil {
+		if errors.Is(err, taskmessage.ErrImageTooLarge) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	id, err := tasks.CreateTask(r.Context(), input, userID)
+
 	if err != nil {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	// Возвращаем ID таски после подтверждения от RabbitMQ.
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	json.NewEncoder(w).Encode(map[string]string{"task_id": id})
 }
 
 // Получение статуса задачи.
-func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, store *postgres.TaskStore) {
+func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, tasks *service.TaskService) {
 	id := r.PathValue("task_id")
-	task, err := store.Get(r.Context(), id)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	task, err := tasks.GetTaskStatus(r.Context(), id, userID)
 	// Если задачи с таким ID нет, возвращаем 404.
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, domain.ErrTaskNotFound) {
 		http.NotFound(w, r)
 		return
 	}
@@ -51,19 +80,32 @@ func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, store *postgre
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": task.Status})
+	response := map[string]string{"status": task.Status}
+	if task.Status == "failed" {
+		response["error"] = task.Error
+	}
+	json.NewEncoder(w).Encode(response)
 }
 
 // Получить результат задачи.
-func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, store *postgres.TaskStore) {
+func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, tasks *service.TaskService) {
 	id := r.PathValue("task_id")
-	result, err := service.GetTaskResult(r.Context(), id, store)
-	if errors.Is(err, sql.ErrNoRows) {
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	result, err := tasks.GetTaskResult(r.Context(), id, userID)
+	if errors.Is(err, domain.ErrTaskNotFound) {
 		http.NotFound(w, r)
 		return
 	}
-	if errors.Is(err, service.ErrTaskInProgress) {
+	if errors.Is(err, domain.ErrTaskInProgress) {
 		http.Error(w, "task is running", http.StatusConflict)
+		return
+	}
+	if errors.Is(err, domain.ErrTaskFailed) {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	if err != nil {
@@ -85,7 +127,7 @@ func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, store *postgre
 	json.NewEncoder(w).Encode(map[string]string{"result": result})
 }
 
-func completeTaskHandler(w http.ResponseWriter, r *http.Request, store *postgres.TaskStore, completeToken string) {
+func completeTaskHandler(w http.ResponseWriter, r *http.Request, tasks *service.TaskService, completeToken string) {
 	// Процессор вызывает POST /complete, когда картинка готова, передаём общий секрет внутри Complete-Token.
 	providedToken := r.Header.Get("Complete-Token")
 	// Если не совпали токены запроса, отмена.
@@ -96,18 +138,21 @@ func completeTaskHandler(w http.ResponseWriter, r *http.Request, store *postgres
 	// Читаем ID и картинку.
 	var input taskmessage.CompleteRequest
 	err := json.NewDecoder(r.Body).Decode(&input)
-	if err != nil || input.TaskID == "" || input.Result == "" {
+	hasResult := input.Result != ""
+	hasError := input.Error != ""
+	if err != nil || input.TaskID == "" || hasResult == hasError {
 		http.Error(w, "invalid task input", http.StatusBadRequest)
 		return
 	}
+
 	// Сохраняем картинку в базе и меняем статус.
-	finished, err := store.Finish(r.Context(), input.TaskID, input.Result)
-	if err != nil {
-		http.Error(w, "internal server error", http.StatusInternalServerError)
+	err = tasks.CompleteTask(r.Context(), input.TaskID, input.Result, input.Error)
+	if errors.Is(err, domain.ErrTaskNotFound) {
+		http.NotFound(w, r)
 		return
 	}
-	if !finished {
-		http.NotFound(w, r)
+	if err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

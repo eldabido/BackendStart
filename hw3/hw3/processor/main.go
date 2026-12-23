@@ -27,7 +27,17 @@ func run() error {
 	if amqpURL == "" || commitURL == "" || commitToken == "" {
 		return errors.New("AMQP_URL, COMMIT_URL and COMMIT_TOKEN are required")
 	}
+	client := &http.Client{Timeout: 5 * time.Second}
 
+	for {
+		if err := consume(amqpURL, client, commitURL, commitToken); err != nil {
+			log.Printf("RabbitMQ consumer stopped: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func consume(amqpURL string, client *http.Client, commitURL, commitToken string) error {
 	conn, err := amqp.Dial(amqpURL)
 	if err != nil {
 		return fmt.Errorf("connect to RabbitMQ: %w", err)
@@ -56,8 +66,6 @@ func run() error {
 		return fmt.Errorf("subscribe to task queue: %w", err)
 	}
 
-	client := &http.Client{Timeout: 5 * time.Second}
-
 	for delivery := range deliveries {
 		if err := handleDelivery(delivery, client, commitURL, commitToken); err != nil {
 			return err
@@ -84,14 +92,12 @@ func handleDelivery(
 	}
 
 	result, err := processImage(message.Input)
+	commit := taskmessage.CommitRequest{TaskID: message.TaskID}
 	if err != nil {
 		log.Printf("process task %s: %v", message.TaskID, err)
-		return delivery.Nack(false, false)
-	}
-
-	commit := taskmessage.CommitRequest{
-		TaskID: message.TaskID,
-		Result: result,
+		commit.Error = err.Error()
+	} else {
+		commit.Result = result
 	}
 	status, err := commitResult(client, commitURL, commitToken, commit)
 	if err != nil || (status >= 500 && status < 600) {

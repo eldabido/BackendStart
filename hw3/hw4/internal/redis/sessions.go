@@ -2,17 +2,16 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"crypto/rand"
 	"encoding/hex"
+
 	"github.com/redis/go-redis/v9"
+
+	"task-service1/internal/domain"
 )
 
 // Работает через Redis.
-
-type Session struct {
-	SessionID string
-	UserID    string
-}
 
 type SessionStore struct {
 	client *redis.Client
@@ -34,10 +33,13 @@ func (s *SessionStore) Create(ctx context.Context, userID string) (string, error
 	return token, nil
 }
 
-func (s *SessionStore) Get(ctx context.Context, token string) (Session, error) {
+func (s *SessionStore) Get(ctx context.Context, token string) (domain.Session, error) {
 	userID, err := s.client.Get(ctx, "session:"+token).Result()
+		if errors.Is(err, redis.Nil) {
+			return domain.Session{}, domain.ErrSessionNotFound
+		}
 	if err != nil {
-		return Session{}, err
+		return domain.Session{}, err
 	}
-	return Session{SessionID: token, UserID: userID}, nil
+	return domain.Session{SessionID: token, UserID: userID}, nil
 }

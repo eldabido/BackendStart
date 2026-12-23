@@ -23,9 +23,13 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-alpine
+    hostname: rabbitmq
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: app
       RABBITMQ_DEFAULT_PASS: app-password
+      RABBITMQ_NODENAME: rabbit@rabbitmq
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
       interval: 3s
@@ -68,6 +72,7 @@ services:
       AMQP_URL: amqp://app:app-password@rabbitmq:5672/
       COMPLETE_URL: http://api:8000/complete
       COMPLETE_TOKEN: "${COMPLETE_TOKEN:?Start the project with make up or make test}"
+    restart: on-failure
 
   prometheus:
     image: prom/prometheus:v3
@@ -99,3 +104,4 @@ services:
 volumes:
   postgres-data:
   grafana-data:
+  rabbitmq-data:

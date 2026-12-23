@@ -13,20 +13,10 @@ import (
 
 // processImage применяет фильтр к PNG и возвращает результат в Base64.
 func processImage(input taskmessage.TaskInput) (string, error) {
-	// Процессор поддерживает только фильтр Negative.
-	if input.Filter.Name != "Negative" {
-		return "", fmt.Errorf("unsupported filter: %q", input.Filter.Name)
-	}
-	// Получаем байты PNG-файла.
-	data, err := base64.StdEncoding.DecodeString(input.Image)
+	// Проверка.
+	src, err := taskmessage.DecodeTaskImage(input)
 	if err != nil {
-		return "", fmt.Errorf("decode base64 image: %w", err)
-	}
-
-	// Декодируем PNG, чтобы получить доступ к пикселям.
-	src, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("decode PNG: %w", err)
+		return "", err
 	}
 	// Создаём отдельное изображение для результата.
 	bounds := src.Bounds()

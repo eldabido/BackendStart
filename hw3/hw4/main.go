@@ -4,11 +4,13 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"context"
 
 	"task-service1/internal/httpapi"
 	"task-service1/internal/postgres"
 	"task-service1/internal/rabbitmq"
 	"task-service1/internal/redis"
+	"task-service1/internal/service"
 )
 
 func main() {
@@ -36,7 +38,12 @@ func main() {
 	}
 	completeToken := os.Getenv("COMPLETE_TOKEN")
 
-	mux := httpapi.NewRouter(taskStore, userStore, sessionStore, taskPublisher, completeToken)
+	taskService := service.NewTaskService(taskStore)
+	authService := service.NewAuthService(userStore, sessionStore)
+
+	go service.RunOutbox(context.Background(), taskStore, taskPublisher)
+
+	mux := httpapi.NewRouter(taskService, authService, completeToken)
 
 	log.Println("Server is running on port 8000")
 	if err := http.ListenAndServe(":8000", mux); err != nil {

@@ -3,18 +3,21 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
-	"github.com/google/uuid"
 	"net/http"
 	"sync"
-	"time"
-	"encoding/base64"
 	"task-service1/internal/taskmessage"
+	"time"
+
+	"github.com/google/uuid"
 )
 
 type Task struct {
 	Status string
 	Result string
+	UserID string
+	Error  string
 }
 
 type TaskStore struct {
@@ -29,17 +32,20 @@ func NewTaskStore() *TaskStore {
 	return taskStore
 }
 
-func (s *TaskStore) Create(id string) {
+func (s *TaskStore) Create(id, userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tasks[id] = Task{Status: "in_progress"}
+	s.tasks[id] = Task{Status: "in_progress", UserID: userID}
 }
 
-func (s *TaskStore) Get(id string) (Task, bool) {
+func (s *TaskStore) Get(id, userID string) (Task, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	task, exists := s.tasks[id]
-	return task, exists
+	task, ok := s.tasks[id]
+	if !ok || task.UserID != userID {
+		return Task{}, false
+	}
+	return task, true
 }
 
 func (s *TaskStore) Delete(id string) {
@@ -48,18 +54,22 @@ func (s *TaskStore) Delete(id string) {
 	delete(s.tasks, id)
 }
 
-func (s *TaskStore) Finish(id, result string) bool {
+func (s *TaskStore) Finish(id, result, processingError string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	task, ok := s.tasks[id]
-	if (!ok) {
+	if !ok {
 		return false
 	}
-	if (task.Status == "ready") {
+	if task.Status == "ready" || task.Status == "failed" {
 		return true
 	}
 	task.Status = "ready"
+	if processingError != "" {
+		task.Status = "failed"
+	}
 	task.Result = result
+	task.Error = processingError
 	s.tasks[id] = task
 	return true
 }
@@ -67,17 +77,26 @@ func (s *TaskStore) Finish(id, result string) bool {
 func createTaskHandler(w http.ResponseWriter, r *http.Request, store *TaskStore, publisher *TaskPublisher) {
 	var input taskmessage.TaskInput
 	err := json.NewDecoder(r.Body).Decode(&input)
-	if (err != nil || input.Image == "" || input.Filter.Name == "") {
+	if err != nil || input.Image == "" || input.Filter.Name == "" {
 		http.Error(w, "invalid task input", http.StatusBadRequest)
 		return
 	}
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if _, err := taskmessage.DecodeTaskImage(input); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	id := uuid.NewString()
-	store.Create(id)
+	store.Create(id, userID)
 	message := taskmessage.TaskMessage{TaskID: id, Input: input}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	err = publisher.Publish(ctx, message)
-	if (err != nil) {
+	if err != nil {
 		store.Delete(id)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		return
@@ -90,18 +109,33 @@ func createTaskHandler(w http.ResponseWriter, r *http.Request, store *TaskStore,
 
 func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, store *TaskStore) {
 	id := r.PathValue("task_id")
-	task, ok := store.Get(id)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	task, ok := store.Get(id, userID)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": task.Status})
+	response := map[string]string{"status": task.Status}
+	if task.Status == "failed" {
+		response["error"] = task.Error
+	}
+	json.NewEncoder(w).Encode(response)
 }
 
 func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, store *TaskStore) {
 	id := r.PathValue("task_id")
-	task, ok := store.Get(id)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	task, ok := store.Get(id, userID)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -111,7 +145,10 @@ func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, store *TaskSto
 		http.Error(w, "task is running", http.StatusConflict)
 		return
 	}
-
+	if task.Status == "failed" {
+		http.Error(w, task.Error, http.StatusConflict)
+		return
+	}
 	if r.URL.Query().Get("format") == "png" {
 		data, err := base64.StdEncoding.DecodeString(task.Result)
 		if err != nil {
@@ -134,11 +171,15 @@ func commitTaskHandler(w http.ResponseWriter, r *http.Request, store *TaskStore,
 	}
 	var input taskmessage.CommitRequest
 	err := json.NewDecoder(r.Body).Decode(&input)
-	if (err != nil || input.TaskID == "" || input.Result == "") {
+
+	hasResult := input.Result != ""
+	hasError := input.Error != ""
+
+	if err != nil || input.TaskID == "" || hasResult == hasError {
 		http.Error(w, "invalid task input", http.StatusBadRequest)
 		return
 	}
-	if (!store.Finish(input.TaskID, input.Result)) {
+	if !store.Finish(input.TaskID, input.Result, input.Error) {
 		http.NotFound(w, r)
 		return
 	}

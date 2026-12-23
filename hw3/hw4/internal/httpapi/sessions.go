@@ -1,26 +1,29 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
-	goredis "github.com/redis/go-redis/v9"
 	"net/http"
 	"strings"
 
-	"task-service1/internal/redis"
+	"task-service1/internal/domain"
+	"task-service1/internal/service"
 )
 
+type userIDContextKey struct{}
+
 // Проверка аутентификации.
-func requireAuth(sessions *redis.SessionStore, next http.HandlerFunc) http.HandlerFunc {
+func requireAuth(auth *service.AuthService, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := strings.Fields(r.Header.Get("Authorization"))
-		if len(auth) != 2 || !strings.EqualFold(auth[0], "Bearer") {
+		parts := strings.Fields(r.Header.Get("Authorization"))
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "invalid credentials", http.StatusUnauthorized)
 			return
 		}
 
-		_, err := sessions.Get(r.Context(), auth[1])
-		if errors.Is(err, goredis.Nil) {
+		userID, err := auth.UserIDByToken(r.Context(), parts[1])
+		if errors.Is(err, domain.ErrSessionNotFound) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -29,6 +32,7 @@ func requireAuth(sessions *redis.SessionStore, next http.HandlerFunc) http.Handl
 			http.Error(w, "session store unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		next(w, r)
+		ctx := context.WithValue(r.Context(), userIDContextKey{}, userID)
+		next(w, r.WithContext(ctx))
 	}
 }

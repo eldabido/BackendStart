@@ -11,6 +11,7 @@ import (
 type Task struct {
 	Status string
 	Result string
+	UserID string
 }
 
 type TaskStore struct {
@@ -18,17 +19,20 @@ type TaskStore struct {
 	mu    sync.Mutex
 }
 
-func (s *TaskStore) Create(id string) {
+func (s *TaskStore) Create(id, userID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.tasks[id] = Task{Status: "in_progress"}
+	s.tasks[id] = Task{Status: "in_progress", UserID: userID}
 }
 
-func (s *TaskStore) Get(id string) (Task, bool) {
+func (s *TaskStore) Get(id, userID string) (Task, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	task, exists := s.tasks[id]
-	return task, exists
+	task, ok := s.tasks[id]
+	if !ok || task.UserID != userID {
+		return Task{}, false
+	}
+	return task, true
 }
 
 func (s *TaskStore) Finish(id string, result string) {
@@ -41,8 +45,14 @@ func (s *TaskStore) Finish(id string, result string) {
 }
 
 func createTaskHandler(w http.ResponseWriter, r *http.Request, store *TaskStore) {
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
 	id := uuid.NewString()
-	store.Create(id)
+	store.Create(id, userID)
 	go func() {
 		time.Sleep(2 * time.Second)
 		store.Finish(id, "done")
@@ -54,7 +64,13 @@ func createTaskHandler(w http.ResponseWriter, r *http.Request, store *TaskStore)
 
 func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, store *TaskStore) {
 	id := r.PathValue("task_id")
-	task, ok := store.Get(id)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	task, ok := store.Get(id, userID)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -65,7 +81,13 @@ func GetTaskStatusHandler(w http.ResponseWriter, r *http.Request, store *TaskSto
 
 func GetTaskResultHandler(w http.ResponseWriter, r *http.Request, store *TaskStore) {
 	id := r.PathValue("task_id")
-	task, ok := store.Get(id)
+	userID, ok := r.Context().Value(userIDContextKey{}).(string)
+	if !ok || userID == "" {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	task, ok := store.Get(id, userID)
 	if !ok {
 		http.NotFound(w, r)
 		return

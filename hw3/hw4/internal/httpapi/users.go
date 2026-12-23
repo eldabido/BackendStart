@@ -5,8 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"task-service1/internal/postgres"
-	"task-service1/internal/redis"
+	"task-service1/internal/domain"
 	"task-service1/internal/service"
 )
 
@@ -16,7 +15,7 @@ type credentials struct {
 }
 
 // Регистрация.
-func registerHandler(w http.ResponseWriter, r *http.Request, store *postgres.UserStore) {
+func registerHandler(w http.ResponseWriter, r *http.Request, auth *service.AuthService) {
 	var input credentials
 	err := json.NewDecoder(r.Body).Decode(&input)
 	if err != nil || input.Username == "" || input.Password == "" {
@@ -24,8 +23,8 @@ func registerHandler(w http.ResponseWriter, r *http.Request, store *postgres.Use
 		return
 	}
 
-	created, err := service.Register(r.Context(), input.Username, input.Password, store)
-	if err == service.ErrPasswordTooLong {
+	created, err := auth.Register(r.Context(), input.Username, input.Password)
+	if errors.Is(err, domain.ErrPasswordTooLong) {
 		http.Error(w, "password exceeds 72 bytes", http.StatusBadRequest)
 		return
 	} else if err != nil {
@@ -41,7 +40,7 @@ func registerHandler(w http.ResponseWriter, r *http.Request, store *postgres.Use
 }
 
 // Авторизация.
-func loginHandler(w http.ResponseWriter, r *http.Request, users *postgres.UserStore, sessions *redis.SessionStore) {
+func loginHandler(w http.ResponseWriter, r *http.Request, auth *service.AuthService) {
 	var input credentials
 	err := json.NewDecoder(r.Body).Decode(&input)
 	if err != nil || input.Password == "" {
@@ -49,8 +48,8 @@ func loginHandler(w http.ResponseWriter, r *http.Request, users *postgres.UserSt
 		return
 	}
 
-	token, err := service.Login(r.Context(), input.Username, input.Password, users, sessions)
-	if errors.Is(err, service.ErrInvalidCredentials) {
+	token, err := auth.Login(r.Context(), input.Username, input.Password)
+	if errors.Is(err, domain.ErrInvalidCredentials) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}

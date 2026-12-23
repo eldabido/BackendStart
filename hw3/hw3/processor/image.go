@@ -12,18 +12,9 @@ import (
 )
 
 func processImage(input taskmessage.TaskInput) (string, error) {
-	if input.Filter.Name != "Negative" {
-		return "", fmt.Errorf("unsupported filter: %q", input.Filter.Name)
-	}
-
-	data, err := base64.StdEncoding.DecodeString(input.Image)
+	src, err := taskmessage.DecodeTaskImage(input)
 	if err != nil {
-		return "", fmt.Errorf("decode base64 image: %w", err)
-	}
-
-	src, err := png.Decode(bytes.NewReader(data))
-	if err != nil {
-		return "", fmt.Errorf("decode PNG: %w", err)
+		return "", err
 	}
 
 	bounds := src.Bounds()

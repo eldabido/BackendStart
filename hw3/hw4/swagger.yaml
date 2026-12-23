@@ -11,9 +11,19 @@ paths:
       summary: Create a new task
       security:
         - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskInput'
+            example:
+              filter:
+                name: Negative
+              image: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC
       responses:
         '201':
-          description: Task created successfully
+          description: Task and its message saved for background processing
           content:
             application/json:
               schema:
@@ -22,8 +32,16 @@ paths:
                   task_id:
                     type: string
                     description: The ID of the created task
+        '400':
+          description: Invalid JSON, unsupported filter, or invalid Base64 PNG
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '500':
+          description: Failed to save the task
+        '503':
+          description: Session store is unavailable
+        '413':
+          description: Request exceeds 8 MiB or PNG exceeds 4096 pixels per side or 4194304 pixels in total
   /result/{task_id}:
     get:
       parameters:
@@ -32,6 +50,13 @@ paths:
           required: true
           schema:
             type: string
+        - name: format
+          in: query
+          required: false
+          description: Set to png to receive the image directly. By default the result is returned as JSON.
+          schema:
+            type: string
+            enum: [png]
       summary: Get the result of a task
       security:
         - bearerAuth: []
@@ -45,13 +70,27 @@ paths:
                 properties:
                   result:
                     type: string
-                    description: The result of the task
+                    format: byte
+                    description: The processed PNG encoded in Base64
+            image/png:
+              schema:
+                type: string
+                format: binary
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: Task not found
+          description: Task does not exist or belongs to another user
         '409':
-          description: Task is still in progress
+          description: Task is still in progress or processing failed
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                inProgress:
+                  value: task is running
+                failed:
+                  value: "task failed: image must be a valid PNG"
   /status/{task_id}:
     get:
       parameters:
@@ -74,11 +113,14 @@ paths:
                   status:
                     type: string
                     description: The status of the task
-                    enum: [in_progress, ready]
+                    enum: [in_progress, ready, failed]
+                  error:
+                    type: string
+                    description: Processing failure reason. Included when status is failed.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
-          description: Task not found
+          description: Task does not exist or belongs to another user
   /register:
     post:
       summary: Register a new user
@@ -124,13 +166,81 @@ paths:
           description: Invalid username or password
         '500':
           description: Internal server error
+  /complete:
+    post:
+      summary: Record the outcome of an image-processing task
+      description: Internal endpoint called by the processor.
+      security:
+        - completeToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteRequest'
+      responses:
+        '204':
+          description: Outcome recorded or task already completed
+        '400':
+          description: Invalid JSON, missing task ID, or missing or conflicting outcome fields
+        '403':
+          description: Completion token is missing or invalid
+        '404':
+          description: Task not found
+        '500':
+          description: Failed to save the outcome
 
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
+    completeToken:
+      type: apiKey
+      in: header
+      name: Complete-Token
   schemas:
+    TaskInput:
+      type: object
+      required: [image, filter]
+      properties:
+        image:
+          type: string
+          format: byte
+          minLength: 1
+          description: A PNG image encoded in Base64
+        filter:
+          type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+              enum: [Negative]
+    CompleteRequest:
+      type: object
+      required: [task_id]
+      description: Exactly one of result and error must be non-empty.
+      properties:
+        task_id:
+          type: string
+          format: uuid
+          minLength: 1
+        result:
+          type: string
+          format: byte
+          description: The processed PNG encoded in Base64
+        error:
+          type: string
+          description: Processing failure reason
+      oneOf:
+        - required: [result]
+          properties:
+            result:
+              minLength: 1
+        - required: [error]
+          properties:
+            error:
+              minLength: 1
     Credentials:
       type: object
       required: [username, password]

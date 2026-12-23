@@ -7,8 +7,10 @@ CREATE TABLE users (
 
 CREATE TABLE tasks (
     id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id),
     status TEXT NOT NULL,
-    result TEXT NOT NULL DEFAULT ''
+    result TEXT NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT ''
 );
 
 -- +migrate Down

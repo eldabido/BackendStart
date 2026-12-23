@@ -40,6 +40,7 @@ services:
       AMQP_URL: amqp://app:app-password@rabbitmq:5672/
       COMMIT_URL: http://api:8000/commit
       COMMIT_TOKEN: "${COMMIT_TOKEN:?Start the project with make up or make test}"
+    restart: on-failure
 
   tests:
     image: python:3.12-slim

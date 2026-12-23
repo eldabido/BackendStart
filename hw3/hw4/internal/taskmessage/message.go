@@ -22,4 +22,5 @@ type TaskMessage struct {
 type CompleteRequest struct {
 	TaskID string `json:"task_id"`
 	Result string `json:"result"`
+	Error  string `json:"error,omitempty"`
 }

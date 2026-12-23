@@ -18,6 +18,8 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: hw4-ci-${{ github.run_id }}-${{ github.run_attempt }}
     defaults:
       run:
         working-directory: hw3/hw4
@@ -25,6 +27,12 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Set completion token for this run
+        shell: bash
+        run: |
+          token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$token"
+          echo "COMPLETE_TOKEN=$token" >> "$GITHUB_ENV"
       - name: Run Docker Compose tests
         run: make test
       - name: Check monitoring
@@ -49,6 +57,19 @@ jobs:
 
           echo "Monitoring checks failed"
           exit 1
+      - name: Check RabbitMQ and outbox recovery
+        shell: bash
+        env:
+          BASE_URL: http://127.0.0.1:8000
+          RUN_HW4_RECOVERY: '1'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hw4-tests"
+          "$RUNNER_TEMP/hw4-tests/bin/python" -m pip install --no-cache-dir pytest requests
+          "$RUNNER_TEMP/hw4-tests/bin/python" -m pytest -v -p no:cacheprovider \
+            tests.py::test_rabbitmq_reconnect \
+            tests.py::test_outbox_recovers_after_api_restart \
+            tests.py::test_outbox_recovers_purged_message \
+            tests.py::test_failed_task_status
       - name: Print service logs on failure
         if: failure()
         run: make logs

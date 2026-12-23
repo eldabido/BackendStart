@@ -21,5 +21,6 @@ type TaskMessage struct {
 
 type CommitRequest struct {
 	TaskID string `json:"task_id"`
-	Result string `json:"result"`
+	Result string `json:"result,omitempty"`
+	Error string `json:"error,omitempty"`
 }
