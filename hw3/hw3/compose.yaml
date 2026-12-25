@@ -1,0 +1,55 @@
+services:
+  rabbitmq:
+    image: rabbitmq:4-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: app
+      RABBITMQ_DEFAULT_PASS: app-password
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GO_VERSION: "${GO_VERSION:-1.26}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      AMQP_URL: amqp://app:app-password@rabbitmq:5672/
+      COMMIT_TOKEN: "${COMMIT_TOKEN:?Start the project with make up or make test}"
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  processor:
+    build:
+      context: .
+      dockerfile: processor/Dockerfile
+      args:
+        GO_VERSION: "${GO_VERSION:-1.26}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      api:
+        condition: service_started
+    environment:
+      AMQP_URL: amqp://app:app-password@rabbitmq:5672/
+      COMMIT_URL: http://api:8000/commit
+      COMMIT_TOKEN: "${COMMIT_TOKEN:?Start the project with make up or make test}"
+    restart: on-failure
+
+  tests:
+    image: python:3.12-slim
+    profiles: [test]
+    working_dir: /tests
+    environment:
+      BASE_URL: http://api:8000
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./tests.py:/tests/tests.py:ro
+    command:
+      ["sh", "-ec", "python -m pip install --no-cache-dir pytest requests && python -m pytest -v -p no:cacheprovider tests.py"]

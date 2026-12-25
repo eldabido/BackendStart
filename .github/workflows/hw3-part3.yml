@@ -1,0 +1,69 @@
+name: HW3 Part 3
+
+on:
+  push:
+    paths:
+      - "hw3/hw3/**"
+      - ".github/workflows/hw3-part3.yml"
+  pull_request:
+    paths:
+      - "hw3/hw3/**"
+      - ".github/workflows/hw3-part3.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hw3/hw3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set commit token for this run
+        shell: bash
+        run: |
+          token="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+          echo "::add-mask::$token"
+          echo "COMMIT_TOKEN=$token" >> "$GITHUB_ENV"
+      - name: Run Docker Compose tests
+        run: make test
+      - name: Check RabbitMQ reconnect
+        shell: bash
+        run: |
+          app_instances() {
+            local api_id processor_id
+            api_id="$(docker compose ps -q api)"
+            processor_id="$(docker compose ps -q processor)"
+            docker inspect --format '{{.Id}} {{.State.StartedAt}}' "$api_id" "$processor_id"
+          }
+
+          before="$(app_instances)"
+          docker compose stop rabbitmq
+          docker compose start --wait --wait-timeout 60 rabbitmq
+          docker compose --profile test run --rm --no-deps \
+            -e TEST_RABBITMQ_RECOVERY=1 \
+            -e "PYTEST_ADDOPTS=-k test_task_after_rabbitmq_restart" tests
+          after="$(app_instances)"
+          if [[ "$before" != "$after" ]]; then
+            echo "API or processor restarted during RabbitMQ recovery"
+            exit 1
+          fi
+      - name: Check failed task response
+        shell: bash
+        run: |
+          docker compose stop processor
+          docker compose --profile test run --rm --no-deps \
+            -e "TEST_COMMIT_TOKEN=$COMMIT_TOKEN" \
+            -e "PYTEST_ADDOPTS=-k test_task_failure_report" tests
+      - name: Print service logs on failure
+        if: failure()
+        run: make logs
+      - name: Stop services
+        if: always()
+        run: make down
